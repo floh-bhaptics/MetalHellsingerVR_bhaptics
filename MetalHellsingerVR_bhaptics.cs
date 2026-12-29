@@ -140,6 +140,20 @@ namespace MetalHellsingerVR_bhaptics
             return primaryHand == rightHanded;
         }
 
+        // Distance of both hands to a position in the world, false if the hands aren't available
+        private static bool HandDistances(Player player, Vector3 position, out float toLeft, out float toRight)
+        {
+            toLeft = toRight = 0f;
+            var controller = player?.FPController;
+            if (controller == null) return false;
+            var left = controller.m_leftHandDirSphereCollider;
+            var right = controller.m_rightHandDirSphereCollider;
+            if (left == null || right == null) return false;
+            toLeft = (left.transform.position - position).magnitude;
+            toRight = (right.transform.position - position).magnitude;
+            return true;
+        }
+
         private static string HandName(bool isRight) => isRight ? "right" : "left";
 
         private static string Sided(string key, bool isRight) => key + (isRight ? "_R" : "_L");
@@ -263,6 +277,8 @@ namespace MetalHellsingerVR_bhaptics
                 LogHook($"Attack with {weapon} ignored, part of the finisher");
                 return;
             }
+            // For the fists, the game always reports the primary hand here
+            if (weapon == PlayerWeaponType.Fist) primaryAttack = punchPrimaryHand;
             bool isRight = IsRightHand(weapons.m_player, primaryAttack);
             LogHook($"Attack with {weapon} ({(primaryAttack ? "primary" : "secondary")} = {HandName(isRight)} hand, on beat {onBeat})");
             switch (weapon)
@@ -291,19 +307,13 @@ namespace MetalHellsingerVR_bhaptics
         {
             // Normally the bow is held in the non-dominant hand
             bool isRight = IsRightHand(player, false);
-            var controller = player?.FPController;
-            if (controller == null) return isRight;
             if (bow == null) bow = UnityEngine.Object.FindObjectOfType<VRTelos>();
-            var left = controller.m_leftHandDirSphereCollider;
-            var right = controller.m_rightHandDirSphereCollider;
-            if (bow == null || left == null || right == null)
+            float toLeft = 0f, toRight = 0f;
+            if (bow == null || !HandDistances(player, bow.transform.position, out toLeft, out toRight))
             {
                 LogHook($"Bow or hands not found, assuming the {HandName(isRight)} hand holds the bow");
                 return isRight;
             }
-            Vector3 position = bow.transform.position;
-            float toLeft = (left.transform.position - position).magnitude;
-            float toRight = (right.transform.position - position).magnitude;
             isRight = toRight < toLeft;
             LogHook($"Bow in {HandName(isRight)} hand (distance left {toLeft:0.00} m, right {toRight:0.00} m)");
             return isRight;
@@ -321,7 +331,7 @@ namespace MetalHellsingerVR_bhaptics
             tactsuitVr.PlaybackHaptics(Sided("Melee", isRight));
         }
 
-        // The blade touches something. (HitEnemyOrBoss misses most sword hits in VR.)
+        // The blade touches something. (HitEnemyOrBoss is only called for hits on the beat.)
         [HarmonyPatch(typeof(VRMeleeWeaponAttackMovementState), "HandleCollision")]
         public class bhaptics_SwordCollision
         {
@@ -336,7 +346,7 @@ namespace MetalHellsingerVR_bhaptics
 
         private static bool punchPrimaryHand = true;
 
-        // Tells which hand is punching, for the hit below
+        // Which hand is punching, for the hit below
         [HarmonyPatch(typeof(NoWeaponAttackMovementState), "DoAttack")]
         public class bhaptics_Punch
         {
@@ -344,16 +354,34 @@ namespace MetalHellsingerVR_bhaptics
             public static void Prefix(bool primaryHand) => punchPrimaryHand = primaryHand;
         }
 
-        [HarmonyPatch(typeof(NoWeaponAttackMovementState), "HitEnemyOrBoss")]
+        // Every attack of the player that is resolved directly (not by bullets or the blade) goes through here, with the result.
+        // (The punch code only looks at HitEnemyOrBoss for hits on the beat, so that one misses all the others.)
+        [HarmonyPatch(typeof(Player), "Attack")]
         public class bhaptics_PunchHit
         {
             [HarmonyPostfix]
-            public static void Postfix(NoWeaponAttackMovementState __instance, AttackResult attackResult, bool __result)
-                => Guard("PunchHit", () =>
-                {
-                    LogHook($"Punch result: enemy {__result}, anyone {attackResult != null && attackResult.m_didHitAnyone}");
-                    MeleeHit(__instance.m_player, "Fist", punchPrimaryHand, __result, attackResult);
-                });
+            public static void Postfix(Player __instance, PlayerWeaponType weaponType, AttackID attackID, Vector3 position, AttackResult __result)
+            {
+                if (weaponType != PlayerWeaponType.Fist && attackID != AttackID.PlayerPunchAttack) return;
+                Guard("PunchHit", () => PunchHit(__instance, attackID, position, __result));
+            }
+        }
+
+        private static void PunchHit(Player player, AttackID attackID, Vector3 position, AttackResult result)
+        {
+            bool hit = result != null && result.m_didHitAnyone;
+            // Dash attacks and finishers have their own effects
+            bool isPunch = attackID != AttackID.PlayerDodgeAttack && attackID != AttackID.PlayerDodgeAttackOffBeat && !InFinisher(player);
+            string hands = "";
+            if (HandDistances(player, position, out float toLeft, out float toRight))
+            {
+                hands = $", distance left {toLeft:0.00} m, right {toRight:0.00} m";
+                // Trust the position of the punch if it is clearly at one of the hands, otherwise what the game says
+                if (Math.Min(toLeft, toRight) < 0.4f && Math.Abs(toLeft - toRight) > 0.1f)
+                    punchPrimaryHand = IsRightHand(player, true) == (toRight < toLeft);
+            }
+            LogHook($"Punch {attackID}: hit {hit}{hands} -> {HandName(IsRightHand(player, punchPrimaryHand))} hand{(isPunch ? "" : ", ignored")}");
+            if (hit && isPunch) MeleeHit(player, "Fist", punchPrimaryHand, true, result);
         }
 
         #endregion
