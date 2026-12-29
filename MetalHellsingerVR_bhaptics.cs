@@ -28,7 +28,7 @@ namespace MetalHellsingerVR_bhaptics
 {
     public class MetalHellsingerVR_bhaptics : MelonMod
     {
-        public const string ModVersion = "0.1.0";
+        public const string ModVersion = "1.0.0";
 
         public static TactsuitVR tactsuitVr;
 
@@ -49,7 +49,7 @@ namespace MetalHellsingerVR_bhaptics
             settings = MelonPreferences.CreateCategory("MetalHellsingerVR_bhaptics");
             settings.SetFilePath(settingsFile, true, false);
             beatIntensity = settings.CreateEntry("BeatIntensity", 0.5f, "Beat intensity", "Strength of the pulse on every beat of the music, from 0.0 (off) to 1.0 (strongest)");
-            logEvents = settings.CreateEntry("LogHapticEvents", true, "Log haptic events", "Log every played bHaptics event and what triggered it (for debugging)");
+            logEvents = settings.CreateEntry("LogHapticEvents", false, "Log haptic events", "Log every played bHaptics event and what triggered it (for debugging)");
             settings.SaveToFile(false);
             settingsFileTime = File.GetLastWriteTimeUtc(settingsFile);
             TactsuitVR.LogEvents = logEvents.Value;
@@ -510,6 +510,8 @@ namespace MetalHellsingerVR_bhaptics
             });
         }
 
+        private const float MinLandingVelocity = 0.5f;
+
         [HarmonyPatch(typeof(PlayerSoundPlayer), "OnPlayerLanded")]
         public class bhaptics_Landing
         {
@@ -520,6 +522,8 @@ namespace MetalHellsingerVR_bhaptics
                 Guard("Landing", () =>
                 {
                     LogHook($"Landed (velocity {velocity:0.0})");
+                    // Dashing along the ground can briefly lift the player off, which counts as a landing with (nearly) no velocity
+                    if (Math.Abs(velocity) < MinLandingVelocity) return;
                     if (inLevel && Cooldown("Landing", 0.3f)) tactsuitVr.PlaybackHaptics("Landing");
                 });
             }

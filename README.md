@@ -19,4 +19,4 @@ bhaptics support for Metal: Hellsinger VR
 ## Settings
 In `UserData/MetalHellsingerVR_bhaptics.ini` (created on the first start, changes also work while the game is running):
 - `BeatIntensity`: strength of the pulses on the beat, from 0.0 (off) to 1.0 (strongest), default 0.5
-- `LogHapticEvents`: log every played event and the hook that triggered it
+- `LogHapticEvents`: log every played event and what triggered it, for debugging (default off)
