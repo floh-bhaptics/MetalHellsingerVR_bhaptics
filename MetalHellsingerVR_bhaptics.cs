@@ -277,10 +277,10 @@ namespace MetalHellsingerVR_bhaptics
                 LogHook($"Attack with {weapon} ignored, part of the finisher");
                 return;
             }
-            // For the fists, the game always reports the primary hand here
-            if (weapon == PlayerWeaponType.Fist) primaryAttack = punchPrimaryHand;
             bool isRight = IsRightHand(weapons.m_player, primaryAttack);
-            LogHook($"Attack with {weapon} ({(primaryAttack ? "primary" : "secondary")} = {HandName(isRight)} hand, on beat {onBeat})");
+            // For the fists, the game always reports the primary hand here, see Punch for the real one
+            string hand = weapon == PlayerWeaponType.Fist ? "" : $"{(primaryAttack ? "primary" : "secondary")} = {HandName(isRight)} hand, ";
+            LogHook($"Attack with {weapon} ({hand}on beat {onBeat})");
             switch (weapon)
             {
                 case PlayerWeaponType.None:
@@ -346,7 +346,7 @@ namespace MetalHellsingerVR_bhaptics
 
         private static bool punchPrimaryHand = true;
 
-        // Which hand is punching, for the hit below
+        // Which hand is punching, for the hit below (matched the position of the hands in all punches tested)
         [HarmonyPatch(typeof(NoWeaponAttackMovementState), "DoAttack")]
         public class bhaptics_Punch
         {
@@ -355,33 +355,25 @@ namespace MetalHellsingerVR_bhaptics
         }
 
         // Every attack of the player that is resolved directly (not by bullets or the blade) goes through here, with the result.
-        // (The punch code only looks at HitEnemyOrBoss for hits on the beat, so that one misses all the others.)
+        // A punch calls it every frame until it is over, but reports each enemy only once.
+        // (HitEnemyOrBoss is only called for hits on the beat, so that one misses all the others.)
         [HarmonyPatch(typeof(Player), "Attack")]
         public class bhaptics_PunchHit
         {
             [HarmonyPostfix]
-            public static void Postfix(Player __instance, PlayerWeaponType weaponType, AttackID attackID, Vector3 position, AttackResult __result)
+            public static void Postfix(Player __instance, PlayerWeaponType weaponType, AttackID attackID, AttackResult __result)
             {
                 if (weaponType != PlayerWeaponType.Fist && attackID != AttackID.PlayerPunchAttack) return;
-                Guard("PunchHit", () => PunchHit(__instance, attackID, position, __result));
+                Guard("PunchHit", () => PunchHit(__instance, attackID, __result));
             }
         }
 
-        private static void PunchHit(Player player, AttackID attackID, Vector3 position, AttackResult result)
+        private static void PunchHit(Player player, AttackID attackID, AttackResult result)
         {
-            bool hit = result != null && result.m_didHitAnyone;
+            if (result == null || !result.m_didHitAnyone) return;
             // Dash attacks and finishers have their own effects
-            bool isPunch = attackID != AttackID.PlayerDodgeAttack && attackID != AttackID.PlayerDodgeAttackOffBeat && !InFinisher(player);
-            string hands = "";
-            if (HandDistances(player, position, out float toLeft, out float toRight))
-            {
-                hands = $", distance left {toLeft:0.00} m, right {toRight:0.00} m";
-                // Trust the position of the punch if it is clearly at one of the hands, otherwise what the game says
-                if (Math.Min(toLeft, toRight) < 0.4f && Math.Abs(toLeft - toRight) > 0.1f)
-                    punchPrimaryHand = IsRightHand(player, true) == (toRight < toLeft);
-            }
-            LogHook($"Punch {attackID}: hit {hit}{hands} -> {HandName(IsRightHand(player, punchPrimaryHand))} hand{(isPunch ? "" : ", ignored")}");
-            if (hit && isPunch) MeleeHit(player, "Fist", punchPrimaryHand, true, result);
+            if (attackID == AttackID.PlayerDodgeAttack || attackID == AttackID.PlayerDodgeAttackOffBeat || InFinisher(player)) return;
+            MeleeHit(player, "Fist", punchPrimaryHand, true, result);
         }
 
         #endregion
