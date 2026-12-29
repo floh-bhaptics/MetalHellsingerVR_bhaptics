@@ -257,8 +257,16 @@ namespace MetalHellsingerVR_bhaptics
         private static void Attack(WeaponAbilityController weapons, bool onBeat, bool primaryAttack)
         {
             var weapon = weapons.m_activeWeaponType;
+            // What the VR hands really hold - logged too, in case it differs from what the ability controller thinks
+            var vrWeapons = VRWeaponController.Instance;
+            string held = vrWeapons == null ? "?" : vrWeapons.CurrentActiveWeaponType.ToString();
+            if (InFinisher(weapons.m_player))
+            {
+                LogHook($"Attack with {weapon} (in hand {held}) ignored, part of the finisher");
+                return;
+            }
             bool isRight = IsRightHand(weapons.m_player, primaryAttack);
-            LogHook($"Attack with {weapon} ({(primaryAttack ? "primary" : "secondary")} = {HandName(isRight)} hand, on beat {onBeat})");
+            LogHook($"Attack with {weapon} (in hand {held}, {(primaryAttack ? "primary" : "secondary")} = {HandName(isRight)} hand, on beat {onBeat})");
             switch (weapon)
             {
                 case PlayerWeaponType.None:
@@ -269,9 +277,44 @@ namespace MetalHellsingerVR_bhaptics
                     tactsuitVr.PlaybackHaptics(Sided("BowRelease", IsBowInRightHand(weapons.m_player)));
                     break;
                 default:
-                    tactsuitVr.PlaybackHaptics(Sided("Recoil", isRight));
+                    Recoil(isRight);
                     break;
             }
+        }
+
+        // The game triggers attacks by itself during a finisher (seen with the shotgun: about 0.08 s and 0.15 - 0.4 s after the start)
+        private static bool InFinisher(Player player)
+            => Now - finisherTime < FinisherSeconds || player?.GetCurrentMovementStateType() == MovementStateType.Overkill;
+
+        // A skull shot can be reported by both AttackTriggered and SkullFired, but must only be felt once
+        private static void Recoil(bool isRight)
+        {
+            if (Cooldown("Recoil" + HandName(isRight), 0.05f)) tactsuitVr.PlaybackHaptics(Sided("Recoil", isRight));
+        }
+
+        // The skull's own shot message, so its recoil doesn't depend on which weapon the ability controller considers active
+        [HarmonyPatch(typeof(PlayerSoundPlayer), "OnRhythmWeaponFired")]
+        public class bhaptics_SkullFired
+        {
+            [HarmonyPostfix]
+            public static void Postfix(ref RhythmWeaponFiredMessage message)
+            {
+                bool charged = message.IsCharge;
+                Guard("SkullFired", () =>
+                {
+                    bool ignored = InFinisher(levelPlayer);
+                    LogHook($"Skull fired (charged {charged}){(ignored ? " ignored, part of the finisher" : "")}");
+                    if (!ignored) Recoil(IsRightHand(levelPlayer, true));
+                });
+            }
+        }
+
+        // Only for the log: tells sword swings apart from other attacks
+        [HarmonyPatch(typeof(PlayerSoundPlayer), "OnMeleeAttackBegan")]
+        public class bhaptics_SwordSwing
+        {
+            [HarmonyPostfix]
+            public static void Postfix() => LogHook("Sword swing");
         }
 
         private static VRTelos bow = null;
@@ -316,7 +359,24 @@ namespace MetalHellsingerVR_bhaptics
         {
             [HarmonyPostfix]
             public static void Postfix(VRMeleeWeaponAttackMovementState __instance, AttackResult attackResult, bool __result)
-                => Guard("SwordHit", () => MeleeHit(__instance.m_player, "Sword", true, __result, attackResult));
+                => Guard("SwordHit", () =>
+                {
+                    LogHook($"Sword attack result: enemy {__result}, anyone {attackResult != null && attackResult.m_didHitAnyone}");
+                    MeleeHit(__instance.m_player, "Sword", true, __result, attackResult);
+                });
+        }
+
+        // The blade touches something. Not every hit is reported by HitEnemyOrBoss, MeleeHit makes sure that a hit is only felt once.
+        [HarmonyPatch(typeof(VRMeleeWeaponAttackMovementState), "HandleCollision")]
+        public class bhaptics_SwordCollision
+        {
+            [HarmonyPostfix]
+            public static void Postfix(VRMeleeWeaponAttackMovementState __instance, CombatTarget combatTarget, AttackResult __result)
+                => Guard("SwordCollision", () =>
+                {
+                    LogHook($"Sword collision: combat target {combatTarget != null}, anyone {__result != null && __result.m_didHitAnyone}");
+                    MeleeHit(__instance.m_player, "Sword", true, combatTarget != null, __result);
+                });
         }
 
         private static bool punchPrimaryHand = true;
@@ -388,7 +448,23 @@ namespace MetalHellsingerVR_bhaptics
 
         #endregion
 
-        #region Player: damage, dash, finisher, power-ups
+        #region Ultimates
+
+        // Every weapon has one (hold both grips). The sword's version calls this one as well.
+        [HarmonyPatch(typeof(WeaponAbilityBase), "TriggerUltimate")]
+        public class bhaptics_Ultimate
+        {
+            [HarmonyPostfix]
+            public static void Postfix(WeaponAbilityBase __instance) => Guard("Ultimate", () =>
+            {
+                LogHook($"Ultimate with {__instance.GetWeaponType()}");
+                if (Cooldown("Ultimate", 1f)) tactsuitVr.PlaybackHaptics("Ultimate");
+            });
+        }
+
+        #endregion
+
+        #region Player: damage, movement, finisher, power-ups
 
         [HarmonyPatch(typeof(PlayerSoundPlayer), "OnPlayerDamaged")]
         public class bhaptics_PlayerDamaged
@@ -424,6 +500,36 @@ namespace MetalHellsingerVR_bhaptics
             }
         }
 
+        // Called for the first jump and for the double jump
+        [HarmonyPatch(typeof(JumpMovementState), "TriggerJump")]
+        public class bhaptics_Jump
+        {
+            [HarmonyPostfix]
+            public static void Postfix(bool isAirJump, bool isDoubleJump) => Guard("Jump", () =>
+            {
+                LogHook($"Jump (air jump {isAirJump}, double jump {isDoubleJump})");
+                tactsuitVr.PlaybackHaptics("Jump");
+            });
+        }
+
+        [HarmonyPatch(typeof(PlayerSoundPlayer), "OnPlayerLanded")]
+        public class bhaptics_Landing
+        {
+            [HarmonyPostfix]
+            public static void Postfix(ref PlayerLandedSoundMessage msg)
+            {
+                float velocity = msg.Velocity;
+                Guard("Landing", () =>
+                {
+                    LogHook($"Landed (velocity {velocity:0.0})");
+                    if (inLevel && Cooldown("Landing", 0.3f)) tactsuitVr.PlaybackHaptics("Landing");
+                });
+            }
+        }
+
+        private const float FinisherSeconds = 0.5f;
+        private static float finisherTime = -10f;
+
         // "Slaughter": the game calls it Overkill internally
         [HarmonyPatch(typeof(OverkillMovementState), "Enter")]
         public class bhaptics_Finisher
@@ -431,6 +537,7 @@ namespace MetalHellsingerVR_bhaptics
             [HarmonyPostfix]
             public static void Postfix(MovementStateType previousStateType)
             {
+                finisherTime = Now;
                 LogHook($"Finisher (from {previousStateType})");
                 tactsuitVr.PlaybackHaptics("Finisher");
             }

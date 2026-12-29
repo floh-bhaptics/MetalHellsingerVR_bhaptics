@@ -10,7 +10,8 @@ bhaptics support for Metal: Hellsinger VR
 - Pulses on the beat of the music
 - Weapon recoil and sword/fist hits on the correct hand, releasing the bow
 - Getting hit (directional), low health heartbeat
-- Dashing and finishers
+- Jumping, landing and dashing
+- Finishers and weapon ultimates
 - Fury power-ups
 - Switching weapons and the weapon wheel
 - Portals
