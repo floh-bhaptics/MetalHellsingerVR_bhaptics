@@ -201,6 +201,7 @@ namespace MetalHellsingerVR_bhaptics
         private static void LeaveLevel()
         {
             inLevel = false;
+            lastHealth = -1f;
             levelPlayer = null;
             bow = null;
             wheelOpen = false;
@@ -257,16 +258,13 @@ namespace MetalHellsingerVR_bhaptics
         private static void Attack(WeaponAbilityController weapons, bool onBeat, bool primaryAttack)
         {
             var weapon = weapons.m_activeWeaponType;
-            // What the VR hands really hold - logged too, in case it differs from what the ability controller thinks
-            var vrWeapons = VRWeaponController.Instance;
-            string held = vrWeapons == null ? "?" : vrWeapons.CurrentActiveWeaponType.ToString();
             if (InFinisher(weapons.m_player))
             {
-                LogHook($"Attack with {weapon} (in hand {held}) ignored, part of the finisher");
+                LogHook($"Attack with {weapon} ignored, part of the finisher");
                 return;
             }
             bool isRight = IsRightHand(weapons.m_player, primaryAttack);
-            LogHook($"Attack with {weapon} (in hand {held}, {(primaryAttack ? "primary" : "secondary")} = {HandName(isRight)} hand, on beat {onBeat})");
+            LogHook($"Attack with {weapon} ({(primaryAttack ? "primary" : "secondary")} = {HandName(isRight)} hand, on beat {onBeat})");
             switch (weapon)
             {
                 case PlayerWeaponType.None:
@@ -277,45 +275,14 @@ namespace MetalHellsingerVR_bhaptics
                     tactsuitVr.PlaybackHaptics(Sided("BowRelease", IsBowInRightHand(weapons.m_player)));
                     break;
                 default:
-                    Recoil(isRight);
+                    tactsuitVr.PlaybackHaptics(Sided("Recoil", isRight));
                     break;
             }
         }
 
-        // The game triggers attacks by itself during a finisher (seen with the shotgun: about 0.08 s and 0.15 - 0.4 s after the start)
+        // For a finisher, the game puts the sword into the hand and strikes with it, but reports that as attacks with the previous weapon
         private static bool InFinisher(Player player)
             => Now - finisherTime < FinisherSeconds || player?.GetCurrentMovementStateType() == MovementStateType.Overkill;
-
-        // A skull shot can be reported by both AttackTriggered and SkullFired, but must only be felt once
-        private static void Recoil(bool isRight)
-        {
-            if (Cooldown("Recoil" + HandName(isRight), 0.05f)) tactsuitVr.PlaybackHaptics(Sided("Recoil", isRight));
-        }
-
-        // The skull's own shot message, so its recoil doesn't depend on which weapon the ability controller considers active
-        [HarmonyPatch(typeof(PlayerSoundPlayer), "OnRhythmWeaponFired")]
-        public class bhaptics_SkullFired
-        {
-            [HarmonyPostfix]
-            public static void Postfix(ref RhythmWeaponFiredMessage message)
-            {
-                bool charged = message.IsCharge;
-                Guard("SkullFired", () =>
-                {
-                    bool ignored = InFinisher(levelPlayer);
-                    LogHook($"Skull fired (charged {charged}){(ignored ? " ignored, part of the finisher" : "")}");
-                    if (!ignored) Recoil(IsRightHand(levelPlayer, true));
-                });
-            }
-        }
-
-        // Only for the log: tells sword swings apart from other attacks
-        [HarmonyPatch(typeof(PlayerSoundPlayer), "OnMeleeAttackBegan")]
-        public class bhaptics_SwordSwing
-        {
-            [HarmonyPostfix]
-            public static void Postfix() => LogHook("Sword swing");
-        }
 
         private static VRTelos bow = null;
 
@@ -354,19 +321,7 @@ namespace MetalHellsingerVR_bhaptics
             tactsuitVr.PlaybackHaptics(Sided("Melee", isRight));
         }
 
-        [HarmonyPatch(typeof(VRMeleeWeaponAttackMovementState), "HitEnemyOrBoss")]
-        public class bhaptics_SwordHit
-        {
-            [HarmonyPostfix]
-            public static void Postfix(VRMeleeWeaponAttackMovementState __instance, AttackResult attackResult, bool __result)
-                => Guard("SwordHit", () =>
-                {
-                    LogHook($"Sword attack result: enemy {__result}, anyone {attackResult != null && attackResult.m_didHitAnyone}");
-                    MeleeHit(__instance.m_player, "Sword", true, __result, attackResult);
-                });
-        }
-
-        // The blade touches something. Not every hit is reported by HitEnemyOrBoss, MeleeHit makes sure that a hit is only felt once.
+        // The blade touches something. (HitEnemyOrBoss misses most sword hits in VR.)
         [HarmonyPatch(typeof(VRMeleeWeaponAttackMovementState), "HandleCollision")]
         public class bhaptics_SwordCollision
         {
@@ -394,17 +349,18 @@ namespace MetalHellsingerVR_bhaptics
         {
             [HarmonyPostfix]
             public static void Postfix(NoWeaponAttackMovementState __instance, AttackResult attackResult, bool __result)
-                => Guard("PunchHit", () => MeleeHit(__instance.m_player, "Fist", punchPrimaryHand, __result, attackResult));
+                => Guard("PunchHit", () =>
+                {
+                    LogHook($"Punch result: enemy {__result}, anyone {attackResult != null && attackResult.m_didHitAnyone}");
+                    MeleeHit(__instance.m_player, "Fist", punchPrimaryHand, __result, attackResult);
+                });
         }
 
         #endregion
 
         #region Switching weapons
 
-        // The actual switch comes a moment after the wheel has closed (the old weapon is put away first)
-        private const float WheelSelectSeconds = 1f;
         private static bool wheelOpen = false;
-        private static float wheelClosedTime = -10f;
 
         [HarmonyPatch(typeof(WeaponWheelController), "SetWheelActive")]
         public class bhaptics_WeaponWheel
@@ -421,7 +377,6 @@ namespace MetalHellsingerVR_bhaptics
             bool isRight = controller == null ? IsRightHand(levelPlayer, true) : controller.RightHanded;
             LogHook($"Weapon wheel {(active ? "opened" : "closed")} ({HandName(isRight)} hand)");
             if (active) tactsuitVr.PlaybackHaptics(Sided("WeaponWheel", isRight));
-            else wheelClosedTime = Now;
         }
 
         [HarmonyPatch(typeof(PlayerSoundPlayer), "OnPlayerWeaponTypeChanged")]
@@ -438,11 +393,11 @@ namespace MetalHellsingerVR_bhaptics
 
         private static void WeaponSwitched(PlayerWeaponType weapon, bool byPlayer)
         {
-            bool fromWheel = wheelOpen || Now - wheelClosedTime < WheelSelectSeconds;
+            // A selection from the wheel switches the weapon first, then the wheel closes
+            bool fromWheel = wheelOpen;
             LogHook($"Switched to {weapon} (by player {byPlayer}, from wheel {fromWheel}, in level {inLevel})");
             // The game also switches by itself: at level start, after a finisher, after the pause menu, ...
             if (!byPlayer || !inLevel) return;
-            wheelClosedTime = -10f;
             tactsuitVr.PlaybackHaptics(Sided(fromWheel ? "WeaponSelect" : "WeaponSwitch", IsRightHand(levelPlayer, true)));
         }
 
@@ -460,6 +415,22 @@ namespace MetalHellsingerVR_bhaptics
                 LogHook($"Ultimate with {__instance.GetWeaponType()}");
                 if (Cooldown("Ultimate", 1f)) tactsuitVr.PlaybackHaptics("Ultimate");
             });
+        }
+
+        // The ultimate of a weapon is fully charged
+        [HarmonyPatch(typeof(PlayerSoundPlayer), "OnUltimateReady")]
+        public class bhaptics_UltimateReady
+        {
+            [HarmonyPostfix]
+            public static void Postfix(ref UltimateReadyMessage message)
+            {
+                var weapon = message.WeaponType;
+                Guard("UltimateReady", () =>
+                {
+                    LogHook($"Ultimate ready for {weapon} (in level {inLevel})");
+                    if (inLevel && Cooldown("UltimateReady", 0.5f)) tactsuitVr.PlaybackHaptics("UltimateReady");
+                });
+            }
         }
 
         #endregion
@@ -487,6 +458,33 @@ namespace MetalHellsingerVR_bhaptics
             float angle = position.sqrMagnitude < 0.0001f ? 0f : AngleOfPosition(position);
             LogHook($"Player damaged by {attack}: {damage:0.#}, position {position.x:0.0}/{position.y:0.0}/{position.z:0.0} -> angle {angle:0}");
             tactsuitVr.PlayBackHit("Impact", angle, 0f);
+        }
+
+        // Unknown until the first health message of a level
+        private static float lastHealth = -1f;
+
+        // Healing: the health goes up, whether from crystals, a finisher or anything else
+        [HarmonyPatch(typeof(PlayerSoundPlayer), "OnPlayerHealthChanged")]
+        public class bhaptics_HealthChanged
+        {
+            [HarmonyPostfix]
+            public static void Postfix(ref PlayerHealthChangedMessage message)
+            {
+                float health = message.NewHealth;
+                float max = message.MaxHealth;
+                Guard("HealthChanged", () => HealthChanged(health, max));
+            }
+        }
+
+        private static void HealthChanged(float health, float max)
+        {
+            float before = lastHealth;
+            lastHealth = health;
+            // before <= 0: level start or resurrection, not healing
+            if (!inLevel || before <= 0f || health <= before + 0.01f) return;
+            LogHook($"Healed: {before:0.#} -> {health:0.#} of {max:0.#}");
+            // several crystals can arrive at once
+            if (Cooldown("Healing", 0.3f)) tactsuitVr.PlaybackHaptics("Healing");
         }
 
         [HarmonyPatch(typeof(DodgeMovementState), "Enter")]

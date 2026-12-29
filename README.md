@@ -9,7 +9,7 @@ bhaptics support for Metal: Hellsinger VR
 ## Effects
 - Pulses on the beat of the music
 - Weapon recoil and sword/fist hits on the correct hand, releasing the bow
-- Getting hit (directional), low health heartbeat
+- Getting hit (directional), low health heartbeat, healing
 - Jumping, landing and dashing
 - Finishers and weapon ultimates
 - Fury power-ups
